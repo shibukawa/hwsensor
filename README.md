@@ -51,8 +51,10 @@ Each system asks the user before it tells a program where the computer is:
   section), or run it from an app that has one.
 - **Linux**: GeoClue asks through the desktop's agent (GNOME's, KDE's), for
   the desktop file that `WithAppID` names (the executable's name by
-  default). Without an agent, GeoClue's configuration
-  (`/etc/geoclue/geoclue.conf`) decides.
+  default). Without an agent (an SSH session, no desktop), GeoClue answers
+  only the programs that its configuration (`/etc/geoclue/geoclue.conf`)
+  marks `system=true`, and keeps the others waiting: `Current` ends with its
+  context, with an error that says so.
 - **Windows** asks desktop programs nothing: they follow Settings > Privacy &
   security > Location ("Let desktop apps access your location").
 

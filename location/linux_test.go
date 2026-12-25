@@ -98,6 +98,16 @@ func TestGeoClueDenied(t *testing.T) {
 	}
 }
 
+func TestGeoClueNoAgent(t *testing.T) {
+	fakeGeoClue(t, "FAKE_GEOCLUE_NO_AGENT=1")
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, err := Current(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "agent") {
+		t.Errorf("err %v, want a deadline that names the agent", err)
+	}
+}
+
 func TestNoGeoClue(t *testing.T) {
 	t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
 	if _, err := Current(context.Background()); !errors.Is(err, ErrUnavailable) {
