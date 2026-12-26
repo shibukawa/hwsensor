@@ -23,8 +23,9 @@ type clCoordinate struct{ Lat, Lon float64 } // CLLocationCoordinate2D
 
 // CLAuthorizationStatus
 const (
-	clRestricted = 1
-	clDenied     = 2
+	clNotDetermined = 0
+	clRestricted    = 1
+	clDenied        = 2
 )
 
 // CLError
@@ -51,8 +52,9 @@ var (
 )
 
 type clWatcher struct {
-	f   func(Fix)
-	err chan error
+	f       func(Fix)
+	err     chan error
+	started bool // startUpdatingLocation: once the user allowed it
 }
 
 func setup() error {
@@ -145,14 +147,18 @@ func didUpdate(self objc.ID, _ objc.SEL, _ objc.ID, locations objc.ID) {
 	}
 }
 
-func didFail(self objc.ID, _ objc.SEL, _ objc.ID, nserr objc.ID) {
+func didFail(self objc.ID, _ objc.SEL, m objc.ID, nserr objc.ID) {
 	w := watcherOf(self)
 	if w == nil {
 		return
 	}
 	switch code := objc.Send[int](nserr, objc.RegisterName("code")); code {
 	case clErrorDenied:
-		w.fail(ErrDenied)
+		// Also while the user has not answered yet: only the status says
+		// no for good (didChangeAuthorization).
+		if st := objc.Send[int32](m, objc.RegisterName("authorizationStatus")); st == clDenied || st == clRestricted {
+			w.fail(ErrDenied)
+		}
 	case clErrorLocationUnknown:
 		// Not known yet: it goes on trying.
 	default:
@@ -167,8 +173,24 @@ func didChangeAuthorization(self objc.ID, _ objc.SEL, m objc.ID) {
 		return
 	}
 	switch objc.Send[int32](m, objc.RegisterName("authorizationStatus")) {
+	case clNotDetermined:
+		// The question is on the screen.
 	case clDenied, clRestricted:
 		w.fail(ErrDenied)
+	default: // allowed
+		w.start(m)
+	}
+}
+
+// start starts the updates, once.
+func (w *clWatcher) start(m objc.ID) {
+	if w.started {
+		return
+	}
+	w.started = true
+	m.Send(objc.RegisterName("startUpdatingLocation"))
+	if fx, ok := fixOf(m.Send(objc.RegisterName("location"))); ok { // the last it knew
+		w.f(fx)
 	}
 }
 
@@ -219,16 +241,22 @@ func watch(ctx context.Context, o options, f func(Fix)) error {
 		acc = clAccuracyKilometer
 	}
 	m.Send(objc.RegisterName("setDesiredAccuracy:"), acc)
+	// Updates start once the user allowed them: started before, Core
+	// Location says kCLErrorDenied at once, while its question is still on
+	// the screen.
 	switch objc.Send[int32](m, objc.RegisterName("authorizationStatus")) {
 	case clDenied, clRestricted:
 		return ErrDenied
+	case clNotDetermined:
+		m.Send(objc.RegisterName("requestWhenInUseAuthorization")) // didChangeAuthorization starts them
+	default:
+		w.start(m)
 	}
-	m.Send(objc.RegisterName("requestWhenInUseAuthorization"))
-	m.Send(objc.RegisterName("startUpdatingLocation"))
-	defer m.Send(objc.RegisterName("stopUpdatingLocation"))
-	if fx, ok := fixOf(m.Send(objc.RegisterName("location"))); ok { // the last it knew
-		f(fx)
-	}
+	defer func() {
+		if w.started {
+			m.Send(objc.RegisterName("stopUpdatingLocation"))
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
