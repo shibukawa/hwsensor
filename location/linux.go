@@ -43,7 +43,7 @@ func watch(ctx context.Context, o options, f func(Fix)) error {
 	defer conn.Close()
 	out, err := conn.Call(ctx, gcService, gcManager, gcIManager, "GetClient", "")
 	if err != nil {
-		return gcError(err)
+		return gcWaiting(ctx, err)
 	}
 	client, _ := out[0].(dbus.ObjectPath)
 	set := func(name, sig string, v any) error {
@@ -70,7 +70,7 @@ func watch(ctx context.Context, o options, f func(Fix)) error {
 		return gcError(err)
 	}
 	if _, err := conn.Call(ctx, gcService, client, gcIClient, "Start", ""); err != nil {
-		return gcError(err)
+		return gcWaiting(ctx, err)
 	}
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -138,6 +138,17 @@ func gcError(err error) error {
 		return err
 	}
 	return fmt.Errorf("location: GeoClue: %w", err)
+}
+
+// gcWaiting is gcError for GetClient and Start, which GeoClue answers only
+// once the user's agent (the desktop's) has answered, or (2.7) appeared: a
+// context that ends first says so, for a session without one (SSH, no
+// desktop) waits for ever.
+func gcWaiting(ctx context.Context, err error) error {
+	if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return fmt.Errorf("location: GeoClue did not answer: it waits for the desktop's location agent, which there may not be (an SSH session, no desktop): %w", err)
+	}
+	return gcError(err)
 }
 
 // gcFix is a Location's properties (GetAll) as a Fix. GeoClue says "not

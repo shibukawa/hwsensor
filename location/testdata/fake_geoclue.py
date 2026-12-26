@@ -2,6 +2,8 @@
 # A GeoClue 2 that is always at Tokyo station, for linux_test.go: the
 # Manager, one Client and one Location, on the bus of DBUS_SYSTEM_BUS_ADDRESS.
 # FAKE_GEOCLUE_DENY=1: Start is not allowed, as when the user says no.
+# FAKE_GEOCLUE_NO_AGENT=1: GetClient is never answered, as GeoClue 2.7 does
+# while the user has no agent.
 import os, sys
 import dbus, dbus.service, dbus.mainloop.glib
 from gi.repository import GLib
@@ -62,9 +64,12 @@ class Client(dbus.service.Object):
 
 
 class Manager(dbus.service.Object):
-    @dbus.service.method("org.freedesktop.GeoClue2.Manager", out_signature="o")
-    def GetClient(self):
-        return dbus.ObjectPath(CLIENT)
+    @dbus.service.method("org.freedesktop.GeoClue2.Manager", out_signature="o",
+                         async_callbacks=("reply", "error"))
+    def GetClient(self, reply, error):
+        log.write("get client\n")
+        if not os.environ.get("FAKE_GEOCLUE_NO_AGENT"):
+            reply(dbus.ObjectPath(CLIENT))
 
 
 name = dbus.service.BusName(NAME, bus)

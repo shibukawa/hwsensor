@@ -75,8 +75,10 @@ func fail(err error) {
 	switch {
 	case errors.Is(err, location.ErrDenied):
 		fmt.Fprintln(os.Stderr, "hwsensor: not allowed to know where the computer is:", err)
-	case errors.Is(err, context.DeadlineExceeded):
+	case err == context.DeadlineExceeded:
 		fmt.Fprintln(os.Stderr, "hwsensor: no fix in time")
+	case errors.Is(err, context.DeadlineExceeded):
+		fmt.Fprintln(os.Stderr, "hwsensor: no fix in time:", err)
 	default:
 		fmt.Fprintln(os.Stderr, "hwsensor:", err)
 	}
