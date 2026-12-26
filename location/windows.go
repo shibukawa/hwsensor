@@ -10,8 +10,8 @@ package location
 // The Geolocator is asked (GetGeopositionAsync) once per interval rather
 // than told to report (PositionChanged): a poll needs no COM object of the
 // package's own, which a delegate would. f gets a fix only when it differs
-// from the last one f got, so a position that Windows has cached and hands
-// back again is not reported twice.
+// from the last one f got by more than its time, so a position that Windows
+// hands back again, cached or measured anew, is not reported twice.
 //
 // Where the layouts come from: the windows-rs bindings (github.com/microsoft/
 // windows-rs, master, December 2026), which are generated from the Windows
@@ -223,17 +223,27 @@ func hstring(s string) (uintptr, error) {
 	return h, nil
 }
 
+// closeAsync closes an async operation (IAsyncInfo.Close), which frees its
+// result: it must come after GetResults, not before.
+func closeAsync(op unsafe.Pointer) {
+	info, hr := queryInterface(op, &iidIAsyncInfo)
+	if failed(hr) || info == nil {
+		return
+	}
+	call(info, slotAsyncClose)
+	release(info)
+}
+
 // wait polls an async operation until it ends or ctx does. done is false
 // when ctx ended first: the operation is then canceled. err is the
-// operation's failure. The operation's
-// IAsyncInfo is closed either way.
+// operation's failure. The caller closes the operation (closeAsync) once it
+// has read the result.
 func wait(ctx context.Context, op unsafe.Pointer, what string) (done bool, err error) {
 	info, hr := queryInterface(op, &iidIAsyncInfo)
 	if failed(hr) {
 		return false, &hresultError{what + ": IAsyncInfo", hr}
 	}
 	defer release(info)
-	defer call(info, slotAsyncClose)
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
 	for {
@@ -283,6 +293,7 @@ func requestAccess(ctx context.Context, class uintptr) (denied bool) {
 		return hr == eAccessDenied
 	}
 	defer release(op)
+	defer closeAsync(op)
 	done, err := wait(ctx, op, "RequestAccessAsync")
 	if e, ok := err.(*hresultError); ok {
 		return e.hr == eAccessDenied
@@ -322,10 +333,11 @@ func fixOf(pos unsafe.Pointer) (Fix, error) {
 	if a, hr := getDouble(c, slotAccuracy); !failed(hr) && a > 0 {
 		f.Accuracy = a
 	}
-	if alt, ok := getOptional(c, slotAltitude); ok {
-		f.Altitude, f.HasAltitude = alt, true
+	// A position from Wi-Fi or an IP address has an altitude of 0 and no
+	// altitude accuracy: an altitude counts only with its accuracy.
+	if alt, ok := getOptional(c, slotAltitude); ok && !math.IsNaN(alt) {
 		if a, ok := getOptional(c, slotAltitudeAccuracy); ok && a > 0 {
-			f.AltitudeAccuracy = a
+			f.Altitude, f.AltitudeAccuracy, f.HasAltitude = alt, a, true
 		}
 	}
 	if s, ok := getOptional(c, slotSpeed); ok && !math.IsNaN(s) && s >= 0 {
@@ -350,6 +362,7 @@ func position(ctx context.Context, g unsafe.Pointer) (f Fix, ok bool, err error)
 		return Fix{}, false, statusError(g, &hresultError{"GetGeopositionAsync", hr})
 	}
 	defer release(op)
+	defer closeAsync(op)
 	done, err := wait(ctx, op, "GetGeopositionAsync")
 	if err != nil {
 		return Fix{}, false, statusError(g, err)
@@ -454,7 +467,7 @@ func watch(ctx context.Context, o options, f func(Fix)) error {
 		if !ok {
 			return nil // ctx ended
 		}
-		if !sent || fx != last {
+		if !sent || moved(last, fx) {
 			last, sent = fx, true
 			f(fx)
 		}
@@ -466,4 +479,11 @@ func watch(ctx context.Context, o options, f func(Fix)) error {
 		case <-t.C:
 		}
 	}
+}
+
+// moved tells a fix from the last one: anything but the time, which is new
+// whenever Windows measures again where the computer has not moved.
+func moved(last, f Fix) bool {
+	last.Time, f.Time = time.Time{}, time.Time{}
+	return last != f
 }
